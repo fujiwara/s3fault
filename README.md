@@ -95,7 +95,16 @@ A `Request` has the operation named as in the S3 API (`PutObject`, `CompleteMult
 
 `Count(op)` tells how many HTTP requests of an operation were seen, sent or not.
 
-A hook may call `Count`, `ResetCounts`, `SetHook` and `FailNext`. The count includes the request the hook is called for:
+`Requests()` returns the requests in the order they came, each with the fault it met. Print it when a test fails:
+
+```go
+t.Errorf("the upload failed: %v\n%v", err, faults.Requests())
+// [CreateMultipartUpload bucket/key (attempt 1): pass UploadPart bucket/key (attempt 1): lost reply ...]
+```
+
+`ResetCounts()` empties both. All requests are kept until then; for a `Transport` that lives long, set `WithHistoryLimit(n)`.
+
+A hook may call `Count`, `Requests`, `ResetCounts`, `SetHook` and `FailNext`. The count includes the request the hook is called for:
 
 ```go
 // Fail UploadPart from the second request on.

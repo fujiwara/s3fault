@@ -373,3 +373,65 @@ func TestAttempt(t *testing.T) {
 		}
 	}
 }
+
+func TestRequests(t *testing.T) {
+	do := func(faults *s3fault.Transport, method, path string) {
+		req, _ := http.NewRequest(method, "http://127.0.0.1:1"+path, nil)
+		req.Header.Set("Amz-Sdk-Request", "attempt=2; max=3")
+		if resp, err := faults.RoundTrip(req); err == nil {
+			resp.Body.Close()
+		}
+	}
+	faults := s3fault.New(answer("", nil))
+	do(faults, http.MethodGet, "/")
+	faults.FailNext(s3fault.PutObject, 1, s3fault.LostReply)
+	do(faults, http.MethodPut, "/bucket/key")
+	do(faults, http.MethodPut, "/bucket/key")
+	do(faults, http.MethodGet, "/bucket?list-type=2")
+
+	got := faults.Requests()
+	want := []string{
+		"ListBuckets (attempt 2): pass",
+		"PutObject bucket/key (attempt 2): lost reply",
+		"PutObject bucket/key (attempt 2): pass",
+		"ListObjectsV2 bucket (attempt 2): pass",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d records, want %d: %v", len(got), len(want), got)
+	}
+	for i, r := range got {
+		if r.String() != want[i] {
+			t.Errorf("record %d: %q, want %q", i, r, want[i])
+		}
+		if r.Request.HTTP != nil {
+			t.Errorf("record %d keeps the HTTP request", i)
+		}
+	}
+	if got[1].Fault != s3fault.LostReply || got[1].Request.Key != "key" {
+		t.Errorf("record 1: %+v", got[1])
+	}
+
+	// The list is a copy, and ResetCounts empties it.
+	got[0].Request.Op = "changed"
+	if op := faults.Requests()[0].Request.Op; op != s3fault.ListBuckets {
+		t.Errorf("the history was changed through its copy: %s", op)
+	}
+	faults.ResetCounts()
+	if n := len(faults.Requests()); n != 0 {
+		t.Errorf("%d records after the reset", n)
+	}
+
+	limited := s3fault.New(answer("", nil), s3fault.WithHistoryLimit(2))
+	for _, key := range []string{"a", "b", "c"} {
+		do(limited, http.MethodGet, "/bucket/"+key)
+	}
+	got = limited.Requests()
+	if len(got) != 2 || got[0].Request.Key != "b" || got[1].Request.Key != "c" {
+		t.Errorf("with a limit of 2: %v, want b and c", got)
+	}
+	none := s3fault.New(answer("", nil), s3fault.WithHistoryLimit(0))
+	do(none, http.MethodGet, "/bucket/a")
+	if n := len(none.Requests()); n != 0 || none.Count(s3fault.GetObject) != 1 {
+		t.Errorf("with a limit of 0: %d records and %d counted, want 0 and 1", n, none.Count(s3fault.GetObject))
+	}
+}

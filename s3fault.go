@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -191,9 +192,11 @@ type Transport struct {
 	// methods of the Transport.
 	hookMu sync.Mutex
 
-	mu     sync.Mutex
-	hook   func(Request) Fault
-	counts map[string]int
+	mu           sync.Mutex
+	hook         func(Request) Fault
+	counts       map[string]int
+	history      []Record
+	historyLimit int // negative: no limit
 }
 
 // Option configures a Transport.
@@ -210,12 +213,19 @@ func WithEndpointHost(host string) Option {
 	return func(t *Transport) { t.endpointHost = strings.ToLower(host) }
 }
 
+// WithHistoryLimit makes Requests keep only the last n requests, and none
+// when n is 0. Without it all requests are kept until ResetCounts, which
+// suits a test but not a Transport that lives long.
+func WithHistoryLimit(n int) Option {
+	return func(t *Transport) { t.historyLimit = max(n, 0) }
+}
+
 // New wraps a transport. A nil base is http.DefaultTransport.
 func New(base http.RoundTripper, opts ...Option) *Transport {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	t := &Transport{base: base, counts: make(map[string]int)}
+	t := &Transport{base: base, counts: make(map[string]int), historyLimit: -1}
 	for _, opt := range opts {
 		opt(t)
 	}
@@ -249,7 +259,7 @@ func NewWithClient(client Doer, opts ...Option) *Transport {
 // It is called once per HTTP request, so once per attempt of the SDK, and
 // one call at a time. Nil lets every request pass.
 //
-// The hook may call Count, ResetCounts, SetHook and FailNext of the
+// The hook may call Count, Requests, ResetCounts, SetHook and FailNext of the
 // Transport. Count already includes the request the hook is called for. A
 // hook must not send a request through the same Transport and wait for it:
 // that request would wait for the hook to return.
@@ -279,11 +289,58 @@ func (t *Transport) Count(op string) int {
 	return t.counts[op]
 }
 
-// ResetCounts sets all counts to zero.
+// ResetCounts sets all counts to zero and empties the list of Requests.
 func (t *Transport) ResetCounts() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	clear(t.counts)
+	t.history = nil
+}
+
+// Record is a request that a Transport saw and the fault it met.
+type Record struct {
+	// Request is the request as the hook saw it, but without HTTP.
+	Request Request
+
+	// Fault is what the hook answered, Pass without a hook.
+	Fault Fault
+}
+
+// String describes the record in a line, such as
+// "PutObject bucket/key (attempt 2): lost reply".
+func (r Record) String() string {
+	s := r.Request.Op
+	if target := r.Request.target(); target != "" {
+		s += " " + target
+	}
+	if r.Request.Attempt > 0 {
+		s += fmt.Sprintf(" (attempt %d)", r.Request.Attempt)
+	}
+	return s + ": " + r.Fault.String()
+}
+
+// Requests returns the requests seen since the last ResetCounts, in the
+// order in which the hook was asked about them, whether they were sent or
+// not. It is what to print when a test fails.
+//
+// The request that a hook is being called for is not in the list yet.
+func (t *Transport) Requests() []Record {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Clone(t.history)
+}
+
+func (t *Transport) record(r Request, f Fault) {
+	if t.historyLimit == 0 {
+		return
+	}
+	r.HTTP = nil
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.historyLimit > 0 && len(t.history) >= t.historyLimit {
+		t.history = slices.Delete(t.history, 0, len(t.history)-t.historyLimit+1)
+	}
+	t.history = append(t.history, Record{Request: r, Fault: f})
 }
 
 // Do is RoundTrip under the name an SDK asks for, so that a Transport can be
@@ -335,7 +392,8 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(req)
 }
 
-// decide counts the request and asks the hook what happens to it.
+// decide counts the request, asks the hook what happens to it, and records
+// the answer.
 func (t *Transport) decide(r Request) Fault {
 	t.hookMu.Lock()
 	defer t.hookMu.Unlock()
@@ -343,10 +401,12 @@ func (t *Transport) decide(r Request) Fault {
 	t.counts[r.Op]++
 	hook := t.hook
 	t.mu.Unlock()
-	if hook == nil {
-		return Pass
+	fault := Pass
+	if hook != nil {
+		fault = hook(r)
 	}
-	return hook(r)
+	t.record(r, fault)
+	return fault
 }
 
 func (r Request) target() string {
