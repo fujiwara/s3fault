@@ -167,6 +167,32 @@ The faults that break a connection (`ConnError`, `LostReply`, `TruncateBody`, `T
 
 The `Host` header is passed on as the client sent it, because it is signed. The target is therefore called by the name of the proxy, which a local S3 compatible server accepts and AWS does not.
 
+### The command
+
+`cmd/s3fault` is that proxy as a program, for tests that are not written in Go, or that run a built binary: it makes the server slow and fails a share of the requests.
+
+```console
+$ go install github.com/fujiwara/s3fault/cmd/s3fault@latest
+$ s3fault -listen 127.0.0.1:9001 -target http://127.0.0.1:9000 \
+    -delay-reply 50ms \
+    -fault SlowDown:1% \
+    -fault LostReply:0.5%:PutObject,DeleteObject
+s3fault: 2026/12/17 17:02:39 listening on http://127.0.0.1:9001 for http://127.0.0.1:9000, seed 14212295164593505055
+s3fault: 2026/12/17 17:02:41 GetObject bucket/key (attempt 1): 503 SlowDown
+```
+
+- `-delay` and `-delay-reply` apply to every request: the first waits before the request is sent, the second holds the response back after the server has acted, which is the latency of a distant S3.
+- `-fault FAULT:RATE[:OPERATIONS]` may be repeated. A request meets the first one that applies to its operation and whose turn it is. Without operations it applies to all requests.
+
+| `FAULT` | |
+|---|---|
+| `ConnError`, `LostReply`, `SlowDown`, `InternalError`, `Hang`, `HangReply` | as in the package |
+| `Status=STATUS/CODE` | `Status(STATUS, CODE, ...)`, such as `Status=429/TooManyRequests` |
+| `TruncateBody=N`, `TruncateRequestBody=N` | the body breaks off after `N` bytes |
+| `Delay=DURATION`, `DelayReply=DURATION` | a request that passes, later than the others by that much |
+
+Every fault is logged, unless `-quiet` is given, and the proxy logs how often it injected each when it ends (on `SIGINT` or `SIGTERM`). `-seed` repeats the random choices of a run; which request gets which still depends on the order in which they arrive.
+
 ## Addressing
 
 Path-style requests (`/bucket/key`) and the virtual-hosted names of AWS (`bucket.s3.region.amazonaws.com`) are recognized as they are. For another server that is addressed in virtual-hosted style, name its host:
