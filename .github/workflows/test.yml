@@ -25,3 +25,8 @@ jobs:
       - name: Build & Test
         run: |
           go test -race ./...
+
+      - name: Test with the AWS SDK
+        working-directory: sdktest
+        run: |
+          go test -race ./...
