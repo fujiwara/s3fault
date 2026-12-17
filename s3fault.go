@@ -20,8 +20,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -482,6 +485,44 @@ func wait(req *http.Request, d time.Duration) error {
 		return nil
 	case <-req.Context().Done():
 		return req.Context().Err()
+	}
+}
+
+// Handler returns a reverse proxy that sends the requests it receives to the
+// S3 server at target, through the Transport. It puts the faults between a
+// program that cannot be given a Transport, such as a built binary, and its
+// storage server: serve the handler, and give its address to the program as
+// the endpoint of S3.
+//
+// The Host header of a request is passed on as it is, because it is part of
+// the signature. The server at target must therefore not mind being called
+// by the name of the proxy, which a local S3 compatible server does not.
+//
+// A fault that is a broken connection in a Transport (ConnError, LostReply,
+// TruncateBody, TruncateRequestBody) is one for the client of the proxy
+// too: the handler closes the connection without an answer, or in the
+// middle of it. A request that fails on the way to the target for another
+// reason is answered with 502 Bad Gateway.
+func (t *Transport) Handler(target *url.URL) http.Handler {
+	return &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target)
+			r.Out.Host = r.In.Host
+		},
+		Transport: t,
+		// Pass on what there is of a response at once, so that one which
+		// breaks reaches the client as far as it went.
+		FlushInterval: -1,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if errors.Is(err, ErrInjected) {
+				// Makes the server drop the connection, and log nothing.
+				panic(http.ErrAbortHandler)
+			}
+			if r.Context().Err() == nil {
+				log.Printf("s3fault: proxy error: %v", err)
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		},
 	}
 }
 
