@@ -87,7 +87,7 @@ faults := s3fault.New(base, s3fault.WithEndpointHost("storage.example.com"))
 
 - Not every sub-resource of a bucket is known. An unknown one on a GET of a bucket is taken for `ListObjects`.
 - Faults are per request. There is no model of a connection, so a fault cannot hit in the middle of an upload.
-- The tests run against the AWS SDK for Go v2. Other clients should work, as only the REST API is looked at, but are not tested.
+- The tests run against the AWS SDK for Go v2. Other clients should work, as only the REST API is looked at, but are not tested. Those tests are in a module of their own (`sdktest`), so s3fault does not add the SDK, or any version of it, to the requirements of your module.
 
 ## License
 
