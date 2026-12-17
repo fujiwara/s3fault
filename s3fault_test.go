@@ -214,6 +214,26 @@ func TestFaults(t *testing.T) {
 			t.Errorf("err=%v sent=%d, want the deadline of the request", err, sent)
 		}
 	})
+	t.Run("DelayReply", func(t *testing.T) {
+		start := time.Now()
+		resp, err := do(s3fault.DelayReply(50*time.Millisecond), http.MethodGet)
+		if err != nil || sent != 1 || time.Since(start) < 50*time.Millisecond {
+			t.Fatalf("err=%v sent=%d after %s", err, sent, time.Since(start))
+		}
+		if got, err := read(resp); got != body || err != nil {
+			t.Errorf("body %q, %v", got, err)
+		}
+
+		// The caller gives up, but the server has seen the request.
+		faults.SetHook(func(s3fault.Request) s3fault.Fault { return s3fault.DelayReply(time.Minute) })
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		sent = 0
+		_, err = faults.RoundTrip(newRequest(ctx, http.MethodPut))
+		if !errors.Is(err, context.DeadlineExceeded) || sent != 1 {
+			t.Errorf("err=%v sent=%d, want the deadline of the request and one request", err, sent)
+		}
+	})
 }
 
 func TestFailNextAndCount(t *testing.T) {
@@ -242,7 +262,7 @@ func TestFailNextAndCount(t *testing.T) {
 	if n := faults.Count(s3fault.PutObject); n != 0 {
 		t.Errorf("%d after the reset", n)
 	}
-	for _, f := range []s3fault.Fault{s3fault.Pass, s3fault.ConnError, s3fault.LostReply, s3fault.SlowDown, s3fault.TruncateBody(1), s3fault.Delay(time.Second)} {
+	for _, f := range []s3fault.Fault{s3fault.Pass, s3fault.ConnError, s3fault.LostReply, s3fault.SlowDown, s3fault.TruncateBody(1), s3fault.Delay(time.Second), s3fault.DelayReply(time.Second)} {
 		if f.String() == "" {
 			t.Errorf("%#v has no description", f)
 		}

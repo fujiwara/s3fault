@@ -42,12 +42,13 @@ const (
 
 // Fault is what happens to a request. The zero value lets it pass.
 type Fault struct {
-	kind     kind
-	delay    time.Duration
-	status   int
-	code     string
-	message  string
-	truncate int64
+	kind       kind
+	delay      time.Duration
+	replyDelay time.Duration
+	status     int
+	code       string
+	message    string
+	truncate   int64
 }
 
 var (
@@ -78,9 +79,19 @@ func Status(status int, code, message string) Fault {
 	return Fault{kind: kindStatus, status: status, code: code, message: message}
 }
 
-// Delay sends the request after waiting for d.
+// Delay sends the request after waiting for d. A caller that gives up
+// during the wait has not reached the server: see DelayReply for the other
+// case.
 func Delay(d time.Duration) Fault {
 	return Pass.After(d)
+}
+
+// DelayReply sends the request at once, and holds the response back for d
+// after the server has answered. A caller that gives up during the wait gets
+// the error of its context, while the server has done what was asked: a
+// timeout of a call that succeeded.
+func DelayReply(d time.Duration) Fault {
+	return Fault{replyDelay: d}
 }
 
 // TruncateBody sends the request and cuts the body of the response after n
@@ -111,6 +122,9 @@ func (f Fault) String() string {
 		s = fmt.Sprintf("body truncated at %d", f.truncate)
 	default:
 		s = "pass"
+	}
+	if f.replyDelay > 0 {
+		s = fmt.Sprintf("%s, reply held for %s", s, f.replyDelay)
 	}
 	if f.delay > 0 {
 		s = fmt.Sprintf("%s after %s", s, f.delay)
@@ -355,15 +369,9 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r := t.classify(req)
 	fault := t.decide(r)
 
-	if fault.delay > 0 {
-		timer := time.NewTimer(fault.delay)
-		select {
-		case <-timer.C:
-		case <-req.Context().Done():
-			timer.Stop()
-			closeBody(req)
-			return nil, req.Context().Err()
-		}
+	if err := wait(req, fault.delay); err != nil {
+		closeBody(req)
+		return nil, err
 	}
 	switch fault.kind {
 	case kindConnError:
@@ -372,24 +380,42 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	case kindStatus:
 		closeBody(req)
 		return errorResponse(req, fault), nil
+	}
+
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	// The server has answered, so it has done what was asked.
+	if err := wait(req, fault.replyDelay); err != nil {
+		resp.Body.Close()
+		return nil, err
+	}
+	switch fault.kind {
 	case kindLostReply:
-		resp, err := t.base.RoundTrip(req)
-		if err != nil {
-			return nil, err
-		}
-		// The server has answered, so it has done what was asked.
 		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
 		return nil, fmt.Errorf("%w: the reply to %s %s was lost", ErrInjected, r.Op, r.target())
 	case kindTruncate:
-		resp, err := t.base.RoundTrip(req)
-		if err != nil {
-			return nil, err
-		}
 		resp.Body = &truncatedBody{body: resp.Body, left: fault.truncate}
-		return resp, nil
 	}
-	return t.base.RoundTrip(req)
+	return resp, nil
+}
+
+// wait sleeps for d. It ends early, with the error of the context, when the
+// request is canceled.
+func wait(req *http.Request, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-req.Context().Done():
+		return req.Context().Err()
+	}
 }
 
 // decide counts the request, asks the hook what happens to it, and records
