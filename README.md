@@ -171,8 +171,13 @@ The `Host` header is passed on as the client sent it, because it is signed. The 
 
 `cmd/s3fault` is that proxy as a program, for tests that are not written in Go, or that run a built binary: it makes the server slow and fails a share of the requests.
 
+Binaries for Linux, macOS and Windows are attached to the [releases](https://github.com/fujiwara/s3fault/releases). With Go:
+
 ```console
 $ go install github.com/fujiwara/s3fault/cmd/s3fault@latest
+```
+
+```console
 $ s3fault -listen 127.0.0.1:9001 -target http://127.0.0.1:9000 \
     -delay-reply 50ms \
     -fault SlowDown:1% \

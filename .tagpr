@@ -2,4 +2,4 @@
     vPrefix = true
     releaseBranch = main
     versionFile = -
-    release = true
+    release = draft

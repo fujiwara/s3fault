@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strconv"
@@ -30,6 +31,21 @@ import (
 
 	"github.com/fujiwara/s3fault"
 )
+
+// version is set by the linker for a release.
+var version = ""
+
+// versionString is the version of a release, or else what the Go tool
+// recorded for a build with go install.
+func versionString() string {
+	if version != "" {
+		return "v" + strings.TrimPrefix(version, "v")
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+	return "(devel)"
+}
 
 const usage = `Usage: s3fault -target URL [flags]
 
@@ -219,8 +235,9 @@ type proxy struct {
 	injected map[string]int // by "operation: fault"
 }
 
-// newProxy reads the command line.
-func newProxy(args []string, stderr io.Writer) (*proxy, error) {
+// newProxy reads the command line. It returns flag.ErrHelp when there is
+// nothing to serve: after -help and -version.
+func newProxy(args []string, stdout, stderr io.Writer) (*proxy, error) {
 	p := &proxy{logger: log.New(stderr, "s3fault: ", log.LstdFlags), injected: make(map[string]int)}
 	fs := flag.NewFlagSet("s3fault", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -237,8 +254,13 @@ func newProxy(args []string, stderr io.Writer) (*proxy, error) {
 	fs.Uint64Var(&p.seed, "seed", 0, "seed of the random choices; 0 picks one and logs it")
 	fs.StringVar(&endpointHost, "endpoint-host", "", "host name of the endpoint, for requests in virtual-hosted style (bucket.host)")
 	fs.BoolVar(&p.quiet, "quiet", false, "do not log each fault")
+	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
+	}
+	if *showVersion {
+		fmt.Fprintln(stdout, "s3fault", versionString())
+		return nil, flag.ErrHelp
 	}
 	if fs.NArg() > 0 {
 		return nil, fmt.Errorf("unexpected argument %q", fs.Arg(0))
@@ -343,7 +365,7 @@ func (p *proxy) serve(ctx context.Context) error {
 }
 
 func main() {
-	p, err := newProxy(os.Args[1:], os.Stderr)
+	p, err := newProxy(os.Args[1:], os.Stdout, os.Stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		os.Exit(0)
 	}

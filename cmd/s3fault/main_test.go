@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"flag"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -67,9 +69,24 @@ func TestNewProxyErrors(t *testing.T) {
 		{"-target", "http://127.0.0.1:9000", "-delay", "-1s"},
 		{"-target", "http://127.0.0.1:9000", "-fault", "Nothing:1%"},
 	} {
-		if _, err := newProxy(args, io.Discard); err == nil {
+		if _, err := newProxy(args, io.Discard, io.Discard); err == nil {
 			t.Errorf("%v: no error", args)
 		}
+	}
+}
+
+func TestVersion(t *testing.T) {
+	var out bytes.Buffer
+	if _, err := newProxy([]string{"-version"}, &out, io.Discard); !errors.Is(err, flag.ErrHelp) {
+		t.Errorf("err=%v, want flag.ErrHelp", err)
+	}
+	if !regexp.MustCompile(`^s3fault \S+\n$`).MatchString(out.String()) {
+		t.Errorf("printed %q", out.String())
+	}
+	version = "1.2.3"
+	defer func() { version = "" }()
+	if got := versionString(); got != "v1.2.3" {
+		t.Errorf("version %q", got)
 	}
 }
 
@@ -104,7 +121,7 @@ func (tg *target) count(method string) int {
 func start(t *testing.T, tg *target, args ...string) (*proxy, string, *bytes.Buffer) {
 	t.Helper()
 	var logs bytes.Buffer
-	p, err := newProxy(append([]string{"-target", tg.URL, "-seed", "1"}, args...), &logs)
+	p, err := newProxy(append([]string{"-target", tg.URL, "-seed", "1"}, args...), io.Discard, &logs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +264,7 @@ func TestProxyDelaysFaults(t *testing.T) {
 
 // decisions returns which of n requests meet a fault.
 func decisions(t *testing.T, seed string, n int) string {
-	p, err := newProxy([]string{"-target", "http://127.0.0.1:1", "-seed", seed, "-quiet", "-fault", "SlowDown:30%"}, io.Discard)
+	p, err := newProxy([]string{"-target", "http://127.0.0.1:1", "-seed", seed, "-quiet", "-fault", "SlowDown:30%"}, io.Discard, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +296,7 @@ func TestSeedAndRate(t *testing.T) {
 func TestServe(t *testing.T) {
 	tg := newTarget(t)
 	var logs syncBuffer
-	p, err := newProxy([]string{"-target", tg.URL, "-listen", "127.0.0.1:0", "-fault", "HangReply:100%:DeleteObject"}, &logs)
+	p, err := newProxy([]string{"-target", tg.URL, "-listen", "127.0.0.1:0", "-fault", "HangReply:100%:DeleteObject"}, io.Discard, &logs)
 	if err != nil {
 		t.Fatal(err)
 	}
