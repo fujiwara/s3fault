@@ -264,3 +264,26 @@ func TestClassify(t *testing.T) {
 		})
 	}
 }
+
+// TestAsHTTPClient gives the Transport to the SDK as its HTTP client, on
+// top of an HTTP client of the SDK's kind.
+func TestAsHTTPClient(t *testing.T) {
+	var sent int
+	var base aws.HTTPClient = &http.Client{Transport: answer("", &sent)}
+	faults := s3fault.NewWithClient(base)
+	client := s3.New(s3.Options{
+		Region:       "ap-northeast-1",
+		Credentials:  aws.AnonymousCredentials{},
+		HTTPClient:   faults,
+		BaseEndpoint: aws.String("http://127.0.0.1:7070"),
+		UsePathStyle: true,
+	})
+	faults.FailNext(s3fault.DeleteObject, 1, s3fault.ConnError)
+	_, err := client.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String("b"), Key: aws.String("k")})
+	if err != nil {
+		t.Errorf("DeleteObject: %v, want the SDK to retry", err)
+	}
+	if n := faults.Count(s3fault.DeleteObject); n != 2 || sent != 1 {
+		t.Errorf("%d attempts, %d sent, want 2 and 1", n, sent)
+	}
+}

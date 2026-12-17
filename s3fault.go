@@ -213,6 +213,29 @@ func New(base http.RoundTripper, opts ...Option) *Transport {
 	return t
 }
 
+// Doer is an HTTP client as an SDK takes it: something with the Do method of
+// *http.Client, such as aws.HTTPClient of the AWS SDK for Go v2.
+type Doer interface {
+	Do(*http.Request) (*http.Response, error)
+}
+
+type doerTransport struct{ client Doer }
+
+func (d doerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return d.client.Do(req)
+}
+
+// NewWithClient wraps an HTTP client instead of a transport, for a program
+// that has a client already, with a dialer and timeouts of its own. The
+// requests that are let through are sent with its Do method. A nil client
+// is http.DefaultTransport.
+func NewWithClient(client Doer, opts ...Option) *Transport {
+	if client == nil {
+		return New(nil, opts...)
+	}
+	return New(doerTransport{client}, opts...)
+}
+
 // SetHook installs the function that decides what happens to each request.
 // It is called once per HTTP request, so once per attempt of the SDK, and
 // one call at a time. Nil lets every request pass.
@@ -252,6 +275,13 @@ func (t *Transport) ResetCounts() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	clear(t.counts)
+}
+
+// Do is RoundTrip under the name an SDK asks for, so that a Transport can be
+// given as the HTTP client itself (aws.HTTPClient). Unlike the Do of an
+// http.Client it does not follow redirects and has no cookies or timeout.
+func (t *Transport) Do(req *http.Request) (*http.Response, error) {
+	return t.RoundTrip(req)
 }
 
 // RoundTrip implements http.RoundTripper.

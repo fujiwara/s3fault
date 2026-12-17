@@ -311,3 +311,31 @@ func TestHookCallsTransport(t *testing.T) {
 		t.Errorf("GET after the hook removed itself: %v", err)
 	}
 }
+
+// TestDo checks the Transport as an HTTP client, on top of an HTTP client.
+func TestDo(t *testing.T) {
+	var sent int
+	base := &http.Client{Transport: answer("ok", &sent)}
+	var faults s3fault.Doer = s3fault.NewWithClient(base)
+	faults.(*s3fault.Transport).FailNext(s3fault.GetObject, 1, s3fault.ConnError)
+	do := func() (*http.Response, error) {
+		req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:1/bucket/key", nil)
+		return faults.Do(req)
+	}
+	if _, err := do(); !errors.Is(err, s3fault.ErrInjected) || sent != 0 {
+		t.Errorf("err=%v sent=%d, want an injected error and no request", err, sent)
+	}
+	resp, err := do()
+	if err != nil || sent != 1 {
+		t.Fatalf("err=%v sent=%d", err, sent)
+	}
+	defer resp.Body.Close()
+	if b, _ := io.ReadAll(resp.Body); string(b) != "ok" {
+		t.Errorf("body %q", b)
+	}
+
+	// A nil client is the default transport, as for New.
+	if s3fault.NewWithClient(nil) == nil {
+		t.Error("no Transport for a nil client")
+	}
+}
