@@ -75,6 +75,18 @@ A `Request` has the operation named as in the S3 API (`PutObject`, `CompleteMult
 
 `Count(op)` tells how many HTTP requests of an operation were seen, sent or not.
 
+A hook may call `Count`, `ResetCounts`, `SetHook` and `FailNext`. The count includes the request the hook is called for:
+
+```go
+// Fail UploadPart from the second request on.
+faults.SetHook(func(r s3fault.Request) s3fault.Fault {
+	if r.Op == s3fault.UploadPart && faults.Count(s3fault.UploadPart) >= 2 {
+		return s3fault.ConnError
+	}
+	return s3fault.Pass
+})
+```
+
 ## Addressing
 
 Path-style requests (`/bucket/key`) and the virtual-hosted names of AWS (`bucket.s3.region.amazonaws.com`) are recognized as they are. For another server that is addressed in virtual-hosted style, name its host:

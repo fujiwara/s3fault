@@ -248,3 +248,66 @@ func TestFailNextAndCount(t *testing.T) {
 		}
 	}
 }
+
+// TestHookCallsTransport checks that a hook can use the Transport it is
+// installed on.
+func TestHookCallsTransport(t *testing.T) {
+	faults := s3fault.New(answer("", nil))
+	do := func(method string) error {
+		req, _ := http.NewRequest(method, "http://127.0.0.1:1/bucket/key", nil)
+		done := make(chan error, 1)
+		go func() {
+			resp, err := faults.RoundTrip(req)
+			if err == nil {
+				resp.Body.Close()
+			}
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(5 * time.Second):
+			t.Fatal("the request did not return: the hook is blocked")
+			return nil
+		}
+	}
+
+	// Fail PutObject from the second request on.
+	faults.SetHook(func(r s3fault.Request) s3fault.Fault {
+		if r.Op == s3fault.PutObject && faults.Count(s3fault.PutObject) >= 2 {
+			return s3fault.ConnError
+		}
+		return s3fault.Pass
+	})
+	for i, want := range []bool{false, true, true} {
+		if err := do(http.MethodPut); (err != nil) != want {
+			t.Errorf("PUT %d: %v", i, err)
+		}
+	}
+
+	// A hook that replaces itself and resets the counts.
+	faults.SetHook(func(r s3fault.Request) s3fault.Fault {
+		faults.ResetCounts()
+		faults.FailNext(s3fault.GetObject, 1, s3fault.ConnError)
+		return s3fault.Pass
+	})
+	if err := do(http.MethodPut); err != nil {
+		t.Errorf("PUT: %v", err)
+	}
+	if n := faults.Count(s3fault.PutObject); n != 0 {
+		t.Errorf("%d PutObject after the reset in the hook", n)
+	}
+	if err := do(http.MethodGet); !errors.Is(err, s3fault.ErrInjected) {
+		t.Errorf("GET: %v, want the fault that the hook installed", err)
+	}
+	faults.SetHook(func(s3fault.Request) s3fault.Fault {
+		faults.SetHook(nil)
+		return s3fault.ConnError
+	})
+	if err := do(http.MethodGet); !errors.Is(err, s3fault.ErrInjected) {
+		t.Errorf("GET: %v", err)
+	}
+	if err := do(http.MethodGet); err != nil {
+		t.Errorf("GET after the hook removed itself: %v", err)
+	}
+}

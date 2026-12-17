@@ -177,6 +177,11 @@ type Transport struct {
 	base         http.RoundTripper
 	endpointHost string
 
+	// hookMu is held while the hook runs, so that it is called one
+	// request at a time. mu is not held then, so the hook may call the
+	// methods of the Transport.
+	hookMu sync.Mutex
+
 	mu     sync.Mutex
 	hook   func(Request) Fault
 	counts map[string]int
@@ -211,6 +216,11 @@ func New(base http.RoundTripper, opts ...Option) *Transport {
 // SetHook installs the function that decides what happens to each request.
 // It is called once per HTTP request, so once per attempt of the SDK, and
 // one call at a time. Nil lets every request pass.
+//
+// The hook may call Count, ResetCounts, SetHook and FailNext of the
+// Transport. Count already includes the request the hook is called for. A
+// hook must not send a request through the same Transport and wait for it:
+// that request would wait for the hook to return.
 func (t *Transport) SetHook(hook func(Request) Fault) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -247,13 +257,7 @@ func (t *Transport) ResetCounts() {
 // RoundTrip implements http.RoundTripper.
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r := t.classify(req)
-	t.mu.Lock()
-	t.counts[r.Op]++
-	fault := Pass
-	if t.hook != nil {
-		fault = t.hook(r)
-	}
-	t.mu.Unlock()
+	fault := t.decide(r)
 
 	if fault.delay > 0 {
 		timer := time.NewTimer(fault.delay)
@@ -290,6 +294,20 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return resp, nil
 	}
 	return t.base.RoundTrip(req)
+}
+
+// decide counts the request and asks the hook what happens to it.
+func (t *Transport) decide(r Request) Fault {
+	t.hookMu.Lock()
+	defer t.hookMu.Unlock()
+	t.mu.Lock()
+	t.counts[r.Op]++
+	hook := t.hook
+	t.mu.Unlock()
+	if hook == nil {
+		return Pass
+	}
+	return hook(r)
 }
 
 func (r Request) target() string {
