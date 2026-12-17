@@ -80,7 +80,18 @@ faults.SetHook(func(r s3fault.Request) s3fault.Fault {
 })
 ```
 
-A `Request` has the operation named as in the S3 API (`PutObject`, `CompleteMultipartUpload`, `GetBucketVersioning`, ...), the bucket, the key, whether it carries `If-Match` or `If-None-Match`, and the `*http.Request` itself. A request that is not recognized has its HTTP method as the operation.
+With the AWS SDKs, a `Request` also tells which attempt of a call it is. Failing every first attempt is a fault that the callers of the SDK should not notice, so a whole test suite can run under it:
+
+```go
+faults.SetHook(func(r s3fault.Request) s3fault.Fault {
+	if r.Attempt == 1 {
+		return s3fault.ConnError
+	}
+	return s3fault.Pass
+})
+```
+
+A `Request` has the operation named as in the S3 API (`PutObject`, `CompleteMultipartUpload`, `GetBucketVersioning`, ...), the bucket, the key, whether it carries `If-Match` or `If-None-Match`, the attempt and the invocation ID that the AWS SDKs send (`Amz-Sdk-Request` and `Amz-Sdk-Invocation-Id`; `0` and empty for other clients), and the `*http.Request` itself. A request that is not recognized has its HTTP method as the operation.
 
 `Count(op)` tells how many HTTP requests of an operation were seen, sent or not.
 
