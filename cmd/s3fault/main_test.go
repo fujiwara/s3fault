@@ -212,6 +212,39 @@ func TestProxyDelays(t *testing.T) {
 	}
 }
 
+// The delays for every request apply to those that meet a fault too.
+func TestProxyDelaysFaults(t *testing.T) {
+	tg := newTarget(t)
+	_, url, logs := start(t, tg, "-delay", "40ms", "-delay-reply", "60ms",
+		"-fault", "SlowDown:100%:PutObject", "-fault", "LostReply:100%:DeleteObject", "-fault", "TruncateBody=4:100%:GetObject")
+	const want = 100 * time.Millisecond
+
+	begin := time.Now()
+	if status, _, err := do(t, "PUT", url+"/bucket/key"); err != nil || status != 503 || time.Since(begin) < want {
+		t.Errorf("PUT: got %d, %v after %s", status, err, time.Since(begin))
+	}
+	begin = time.Now()
+	if status, _, err := do(t, "DELETE", url+"/bucket/key"); err == nil || time.Since(begin) < want {
+		t.Errorf("DELETE: got %d, %v after %s, want a broken connection", status, err, time.Since(begin))
+	}
+	begin = time.Now()
+	if status, body, err := do(t, "GET", url+"/bucket/key"); err == nil || body != "from" || time.Since(begin) < want {
+		t.Errorf("GET: got %d %q, %v after %s, want a body that breaks off", status, body, err, time.Since(begin))
+	}
+	if tg.count("PUT") != 0 || tg.count("DELETE") != 1 || tg.count("GET") != 1 {
+		t.Errorf("the target saw %d PUT, %d DELETE, %d GET", tg.count("PUT"), tg.count("DELETE"), tg.count("GET"))
+	}
+	for _, line := range []string{
+		"PutObject bucket/key: 503 SlowDown after 100ms",
+		"DeleteObject bucket/key: lost reply, reply held for 60ms after 40ms",
+		"GetObject bucket/key: body truncated at 4, reply held for 60ms after 40ms",
+	} {
+		if !strings.Contains(logs.String(), line) {
+			t.Errorf("no %q in the log:\n%s", line, logs)
+		}
+	}
+}
+
 // decisions returns which of n requests meet a fault.
 func decisions(t *testing.T, seed string, n int) string {
 	p, err := newProxy([]string{"-target", "http://127.0.0.1:1", "-seed", seed, "-quiet", "-fault", "SlowDown:30%"}, io.Discard)

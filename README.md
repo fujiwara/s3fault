@@ -64,7 +64,7 @@ Point the client at any S3 compatible server for the requests that pass: a local
 | `Hang` | no | nothing until the request is canceled, then the error of its context |
 | `HangReply` | yes | nothing until the request is canceled, then the error of its context |
 
-`fault.After(d)` puts a delay before any fault. The delays end early, with the error of the context, when the request is canceled.
+`fault.After(d)` puts a delay before any fault, and `fault.AfterReply(d)` one after the server has answered, for the faults that send the request: `LostReply.AfterReply(d)` loses the reply of a server that took d to give it. The delays end early, with the error of the context, when the request is canceled.
 
 S3 can answer `CompleteMultipartUpload`, `CopyObject` and `UploadPartCopy` with `200 OK` and an error in the body, when it fails after it has sent the status. `Status` with 200 makes that answer:
 
@@ -181,7 +181,7 @@ s3fault: 2026/12/17 17:02:39 listening on http://127.0.0.1:9001 for http://127.0
 s3fault: 2026/12/17 17:02:41 GetObject bucket/key (attempt 1): 503 SlowDown
 ```
 
-- `-delay` and `-delay-reply` apply to every request: the first waits before the request is sent, the second holds the response back after the server has acted, which is the latency of a distant S3.
+- `-delay` and `-delay-reply` apply to every request, whether it meets a fault or not: the first waits before the request is sent, the second holds the outcome back after the server has acted, which is the latency of a distant S3. An answer that the proxy makes up without asking the server, such as `SlowDown`, comes after both.
 - `-fault FAULT:RATE[:OPERATIONS]` may be repeated. A request meets the first one that applies to its operation and whose turn it is. Without operations it applies to all requests.
 
 | `FAULT` | |

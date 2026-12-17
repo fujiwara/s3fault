@@ -65,6 +65,7 @@ type rule struct {
 	// The delays a Delay or DelayReply rule adds.
 	delay, replyDelay time.Duration
 	passes            bool // a rule that only delays
+	unsent            bool // the fault does not send the request
 	rate              float64
 	ops               []string // empty: all
 }
@@ -106,14 +107,18 @@ func parseRule(spec string) (rule, error) {
 	switch name {
 	case "ConnError":
 		r.fault = s3fault.ConnError
+		r.unsent = true
 	case "LostReply":
 		r.fault = s3fault.LostReply
 	case "SlowDown":
 		r.fault = s3fault.SlowDown
+		r.unsent = true
 	case "InternalError":
 		r.fault = s3fault.InternalError
+		r.unsent = true
 	case "Hang":
 		r.fault = s3fault.Hang
+		r.unsent = true
 	case "HangReply":
 		r.fault = s3fault.HangReply
 	case "Status":
@@ -126,6 +131,7 @@ func parseRule(spec string) (rule, error) {
 			return r, fmt.Errorf("fault %q: want Status=STATUS/CODE, as in Status=503/ServiceUnavailable", spec)
 		}
 		r.fault = s3fault.Status(n, code, "Injected by s3fault.")
+		r.unsent = true
 	case "TruncateBody":
 		var n int64
 		if n, err = size(); err != nil {
@@ -226,7 +232,7 @@ func newProxy(args []string, stderr io.Writer) (*proxy, error) {
 	fs.StringVar(&p.listen, "listen", "127.0.0.1:9001", "address to listen on; port 0 picks a free one")
 	fs.StringVar(&target, "target", "", "URL of the S3 compatible server (required)")
 	fs.DurationVar(&p.delay, "delay", 0, "wait this long before sending each request")
-	fs.DurationVar(&p.replyDelay, "delay-reply", 0, "hold each response back this long after the server answered")
+	fs.DurationVar(&p.replyDelay, "delay-reply", 0, "hold the outcome of each request back this long after the server answered")
 	fs.Var(&p.rules, "fault", "a fault as FAULT:RATE[:OPERATIONS]; may be repeated")
 	fs.Uint64Var(&p.seed, "seed", 0, "seed of the random choices; 0 picks one and logs it")
 	fs.StringVar(&endpointHost, "endpoint-host", "", "host name of the endpoint, for requests in virtual-hosted style (bucket.host)")
@@ -273,9 +279,16 @@ func (p *proxy) decide(r s3fault.Request) s3fault.Fault {
 			continue
 		}
 		fault := rule.fault
-		if rule.passes {
+		switch {
+		case rule.passes:
 			fault = s3fault.DelayReply(replyDelay + rule.replyDelay)
 			delay += rule.delay
+		case rule.unsent:
+			// There is no reply of the server to hold back. The answer
+			// takes as long as one would.
+			delay += replyDelay
+		default:
+			fault = fault.AfterReply(replyDelay)
 		}
 		fault = fault.After(delay)
 		p.injected[r.Op+": "+rule.spec]++
