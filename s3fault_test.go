@@ -216,6 +216,41 @@ func TestFaults(t *testing.T) {
 			t.Errorf("err=%v sent=%d, want the deadline of the request", err, sent)
 		}
 	})
+	t.Run("AfterReply", func(t *testing.T) {
+		start := time.Now()
+		_, err := do(s3fault.LostReply.AfterReply(50*time.Millisecond), http.MethodPut)
+		if !errors.Is(err, s3fault.ErrInjected) || sent != 1 || time.Since(start) < 50*time.Millisecond {
+			t.Errorf("LostReply: err=%v sent=%d after %s", err, sent, time.Since(start))
+		}
+		start = time.Now()
+		resp, err := do(s3fault.TruncateBody(4).AfterReply(50*time.Millisecond), http.MethodGet)
+		if err != nil || sent != 1 || time.Since(start) < 50*time.Millisecond {
+			t.Fatalf("TruncateBody: err=%v sent=%d after %s", err, sent, time.Since(start))
+		}
+		if got, err := read(resp); got != body[:4] || !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("TruncateBody: body %q, %v", got, err)
+		}
+		// Nothing is sent, so there is no reply to wait for.
+		start = time.Now()
+		resp, err = do(s3fault.SlowDown.AfterReply(time.Minute), http.MethodGet)
+		if err != nil || sent != 0 || time.Since(start) > 10*time.Second {
+			t.Fatalf("SlowDown: err=%v sent=%d after %s", err, sent, time.Since(start))
+		}
+		resp.Body.Close()
+		if got, want := s3fault.LostReply.AfterReply(time.Second).After(time.Minute).String(), "lost reply, reply held for 1s after 1m0s"; got != want {
+			t.Errorf("String: %q, want %q", got, want)
+		}
+
+		// The caller gives up during the wait: the server has seen the request.
+		faults.SetHook(func(s3fault.Request) s3fault.Fault { return s3fault.LostReply.AfterReply(time.Minute) })
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		sent = 0
+		_, err = faults.RoundTrip(newRequest(ctx, http.MethodPut))
+		if !errors.Is(err, context.DeadlineExceeded) || sent != 1 {
+			t.Errorf("err=%v sent=%d, want the deadline of the request", err, sent)
+		}
+	})
 	t.Run("DelayReply", func(t *testing.T) {
 		start := time.Now()
 		resp, err := do(s3fault.DelayReply(50*time.Millisecond), http.MethodGet)

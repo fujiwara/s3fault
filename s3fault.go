@@ -137,6 +137,17 @@ func (f Fault) After(d time.Duration) Fault {
 	return f
 }
 
+// AfterReply returns the fault with its outcome held back for d after the
+// server has answered, as DelayReply does for a request that passes:
+// LostReply.AfterReply(d) loses the reply of a server that took d to give
+// it. A fault that does not send the request (ConnError, Status, Hang) has
+// no reply to wait for, and is not changed by it; see After. The wait ends
+// early, with the error of the context, when the request is canceled.
+func (f Fault) AfterReply(d time.Duration) Fault {
+	f.replyDelay = d
+	return f
+}
+
 // String describes the fault.
 func (f Fault) String() string {
 	var s string

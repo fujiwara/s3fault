@@ -64,7 +64,7 @@ Point the client at any S3 compatible server for the requests that pass: a local
 | `Hang` | no | nothing until the request is canceled, then the error of its context |
 | `HangReply` | yes | nothing until the request is canceled, then the error of its context |
 
-`fault.After(d)` puts a delay before any fault. The delays end early, with the error of the context, when the request is canceled.
+`fault.After(d)` puts a delay before any fault, and `fault.AfterReply(d)` one after the server has answered, for the faults that send the request: `LostReply.AfterReply(d)` loses the reply of a server that took d to give it. The delays end early, with the error of the context, when the request is canceled.
 
 S3 can answer `CompleteMultipartUpload`, `CopyObject` and `UploadPartCopy` with `200 OK` and an error in the body, when it fails after it has sent the status. `Status` with 200 makes that answer:
 
@@ -166,6 +166,32 @@ log.Fatal(http.ListenAndServe("127.0.0.1:9001", faults.Handler(target)))
 The faults that break a connection (`ConnError`, `LostReply`, `TruncateBody`, `TruncateRequestBody`) break the connection of the client of the proxy too, instead of answering `502`.
 
 The `Host` header is passed on as the client sent it, because it is signed. The target is therefore called by the name of the proxy, which a local S3 compatible server accepts and AWS does not.
+
+### The command
+
+`cmd/s3fault` is that proxy as a program, for tests that are not written in Go, or that run a built binary: it makes the server slow and fails a share of the requests.
+
+```console
+$ go install github.com/fujiwara/s3fault/cmd/s3fault@latest
+$ s3fault -listen 127.0.0.1:9001 -target http://127.0.0.1:9000 \
+    -delay-reply 50ms \
+    -fault SlowDown:1% \
+    -fault LostReply:0.5%:PutObject,DeleteObject
+s3fault: 2026/12/17 17:02:39 listening on http://127.0.0.1:9001 for http://127.0.0.1:9000, seed 14212295164593505055
+s3fault: 2026/12/17 17:02:41 GetObject bucket/key (attempt 1): 503 SlowDown
+```
+
+- `-delay` and `-delay-reply` apply to every request, whether it meets a fault or not: the first waits before the request is sent, the second holds the outcome back after the server has acted, which is the latency of a distant S3. An answer that the proxy makes up without asking the server, such as `SlowDown`, comes after both.
+- `-fault FAULT:RATE[:OPERATIONS]` may be repeated. A request meets the first one that applies to its operation and whose turn it is. Without operations it applies to all requests.
+
+| `FAULT` | |
+|---|---|
+| `ConnError`, `LostReply`, `SlowDown`, `InternalError`, `Hang`, `HangReply` | as in the package |
+| `Status=STATUS/CODE` | `Status(STATUS, CODE, ...)`, such as `Status=429/TooManyRequests` |
+| `TruncateBody=N`, `TruncateRequestBody=N` | the body breaks off after `N` bytes |
+| `Delay=DURATION`, `DelayReply=DURATION` | a request that passes, later than the others by that much |
+
+Every fault is logged, unless `-quiet` is given, and the proxy logs how often it injected each when it ends (on `SIGINT` or `SIGTERM`). `-seed` repeats the random choices of a run; which request gets which still depends on the order in which they arrive.
 
 ## Addressing
 
