@@ -59,8 +59,19 @@ Point the client at any S3 compatible server for the requests that pass: a local
 | `InternalError` | no | `500 InternalError` |
 | `TruncateBody(n)` | yes | the response, whose body fails with `io.ErrUnexpectedEOF` after n bytes |
 | `Delay(d)` | yes, after d | the response |
+| `DelayReply(d)` | yes, at once | the response, d after the server answered |
 
-`fault.After(d)` puts a delay before any fault. The delay ends early when the request is canceled.
+`fault.After(d)` puts a delay before any fault. The delays end early, with the error of the context, when the request is canceled.
+
+`Delay` and `DelayReply` differ in what the server has seen when the caller gives up. With `Delay` the request was never sent. With `DelayReply` the server has done what was asked and the caller reports a timeout, as for a `CompleteMultipartUpload` or a `CopyObject` that succeeded too late:
+
+```go
+faults.FailNext(s3fault.CompleteMultipartUpload, 1, s3fault.DelayReply(time.Minute))
+ctx, cancel := context.WithTimeout(ctx, time.Second)
+defer cancel()
+_, err := client.CompleteMultipartUpload(ctx, input)
+// err is a timeout, and the object is there.
+```
 
 ## Choosing requests
 
