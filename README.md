@@ -147,6 +147,26 @@ faults.SetHook(func(r s3fault.Request) s3fault.Fault {
 })
 ```
 
+## As a proxy
+
+A `Transport` is in the process of the client. To put the faults between a built program and its storage server, as in a chaos run, serve it as a reverse proxy and give the address of the proxy to the program as its S3 endpoint:
+
+```go
+target, _ := url.Parse("http://127.0.0.1:9000") // the S3 compatible server
+faults := s3fault.New(nil, s3fault.WithHistoryLimit(1000))
+faults.SetHook(func(r s3fault.Request) s3fault.Fault {
+	if r.Op == s3fault.PutObject && rand.IntN(10) == 0 {
+		return s3fault.LostReply
+	}
+	return s3fault.Pass
+})
+log.Fatal(http.ListenAndServe("127.0.0.1:9001", faults.Handler(target)))
+```
+
+The faults that break a connection (`ConnError`, `LostReply`, `TruncateBody`, `TruncateRequestBody`) break the connection of the client of the proxy too, instead of answering `502`.
+
+The `Host` header is passed on as the client sent it, because it is signed. The target is therefore called by the name of the proxy, which a local S3 compatible server accepts and AWS does not.
+
 ## Addressing
 
 Path-style requests (`/bucket/key`) and the virtual-hosted names of AWS (`bucket.s3.region.amazonaws.com`) are recognized as they are. For another server that is addressed in virtual-hosted style, name its host:

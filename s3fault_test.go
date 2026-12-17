@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -586,5 +587,79 @@ func TestTruncateRequestBodyOnTheWire(t *testing.T) {
 	}
 	if s := <-requests; s.err != nil || s.n != size {
 		t.Errorf("the server read %d bytes, err=%v, want %d", s.n, s.err, size)
+	}
+}
+
+func TestHandler(t *testing.T) {
+	const body = "0123456789"
+	type seen struct{ host, uri string }
+	requests := make(chan seen, 8)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		requests <- seen{r.Host, r.RequestURI}
+		_, _ = io.WriteString(w, body)
+	}))
+	defer upstream.Close()
+	target, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	faults := s3fault.New(nil)
+	proxy := httptest.NewServer(faults.Handler(target))
+	defer proxy.Close()
+	proxyHost := strings.TrimPrefix(proxy.URL, "http://")
+
+	get := func(f s3fault.Fault) (status int, got string, err error) {
+		faults.SetHook(func(s3fault.Request) s3fault.Fault { return f })
+		// A connection of its own, so that the client does not send the
+		// request again on another one when the proxy drops it.
+		client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+		resp, err := client.Get(proxy.URL + "/bucket/a%20key?versionId=v")
+		if err != nil {
+			return 0, "", err
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b), err
+	}
+	sent := func() int {
+		n := 0
+		for {
+			select {
+			case s := <-requests:
+				n++
+				if s.host != proxyHost || s.uri != "/bucket/a%20key?versionId=v" {
+					t.Errorf("the target saw %s on %s, want the request as it was sent to %s", s.uri, s.host, proxyHost)
+				}
+			default:
+				return n
+			}
+		}
+	}
+
+	if status, got, err := get(s3fault.Pass); status != http.StatusOK || got != body || err != nil || sent() != 1 {
+		t.Errorf("Pass: %d %q, %v", status, got, err)
+	}
+	if r := faults.Requests(); len(r) != 1 || r[0].String() != "GetObject bucket/a key: pass" {
+		t.Errorf("the proxy saw %v", r)
+	}
+	if status, got, err := get(s3fault.SlowDown); status != http.StatusServiceUnavailable || !strings.Contains(got, "<Code>SlowDown</Code>") || err != nil || sent() != 0 {
+		t.Errorf("SlowDown: %d %q, %v", status, got, err)
+	}
+	// A broken connection is one for the client of the proxy, not a 502.
+	if status, _, err := get(s3fault.ConnError); err == nil || sent() != 0 {
+		t.Errorf("ConnError: status %d, want an error and no request to the target", status)
+	}
+	if status, _, err := get(s3fault.LostReply); err == nil || sent() != 1 {
+		t.Errorf("LostReply: status %d, want an error and one request to the target", status)
+	}
+	if status, got, err := get(s3fault.TruncateBody(4)); status != http.StatusOK || got != body[:4] || err == nil || sent() != 1 {
+		t.Errorf("TruncateBody: %d %q, %v, want 200 and a body that breaks after %q", status, got, err, body[:4])
+	}
+
+	// A target that cannot be reached is a bad gateway.
+	upstream.Close()
+	if status, _, err := get(s3fault.Pass); status != http.StatusBadGateway || err != nil {
+		t.Errorf("without the target: %d, %v, want 502", status, err)
 	}
 }

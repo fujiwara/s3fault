@@ -7,7 +7,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -427,5 +430,57 @@ func TestErrorIn200(t *testing.T) {
 				t.Errorf("%d attempts, want 2\n%v", n, faults.Requests())
 			}
 		})
+	}
+}
+
+// TestProxy puts the faults in a reverse proxy between the SDK and a server.
+func TestProxy(t *testing.T) {
+	var hosts []string
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		hosts = append(hosts, r.Host)
+		mu.Unlock()
+	}))
+	defer server.Close()
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	faults := s3fault.New(nil)
+	proxy := httptest.NewServer(faults.Handler(target))
+	defer proxy.Close()
+
+	client := s3.New(s3.Options{
+		Region:       "ap-northeast-1",
+		Credentials:  aws.AnonymousCredentials{},
+		BaseEndpoint: aws.String(proxy.URL),
+		UsePathStyle: true,
+	})
+	for _, fault := range []s3fault.Fault{s3fault.ConnError, s3fault.LostReply, s3fault.SlowDown, s3fault.TruncateRequestBody(3)} {
+		faults.ResetCounts()
+		hosts = nil
+		faults.FailNext(s3fault.PutObject, 1, fault)
+		_, err := client.PutObject(context.Background(), &s3.PutObjectInput{
+			Bucket: aws.String("b"), Key: aws.String("dir/a key"), Body: strings.NewReader("0123456789"),
+		})
+		if err != nil {
+			t.Errorf("%s: %v, want the SDK to retry", fault, err)
+		}
+		got := faults.Requests()
+		if len(got) != 2 || got[0].Fault != fault || got[1].Request.Attempt != 2 ||
+			got[1].Request.Op != s3fault.PutObject || got[1].Request.Bucket != "b" || got[1].Request.Key != "dir/a key" {
+			t.Errorf("%s: the proxy saw %v", fault, got)
+		}
+		// The signature covers the Host header, so the target must get
+		// the one that the client sent.
+		mu.Lock()
+		for _, host := range hosts {
+			if want := strings.TrimPrefix(proxy.URL, "http://"); host != want {
+				t.Errorf("%s: the target saw the host %s, want %s", fault, host, want)
+			}
+		}
+		mu.Unlock()
 	}
 }
