@@ -1,0 +1,94 @@
+# s3fault
+
+Fault injection for S3 clients in Go tests.
+
+`s3fault.Transport` is an `http.RoundTripper` to put under the HTTP client of an S3 SDK. It fails, delays, or drops the replies of the requests you choose, and lets the others through to a real server.
+
+It sits below the SDK, so the SDK's own retries, its multipart uploads and its error handling run as they do against a failing S3. A mock of the SDK's interface cannot show you that.
+
+The package imports the standard library only. It recognizes requests by method, query and headers, so it does not tie you to a version of an SDK.
+
+## Usage
+
+```go
+import (
+	"net/http"
+
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/fujiwara/s3fault"
+)
+
+func TestLostReply(t *testing.T) {
+	faults := s3fault.New(http.DefaultTransport)
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
+		o.HTTPClient = &http.Client{Transport: faults}
+	})
+
+	// The next PutObject reaches the server, but its reply is lost.
+	faults.FailNext(s3fault.PutObject, 1, s3fault.LostReply)
+
+	_, err := client.PutObject(ctx, &s3.PutObjectInput{ /* ... */ })
+	// The SDK has sent the request again. What did your code see?
+
+	if n := faults.Count(s3fault.PutObject); n != 2 {
+		t.Errorf("%d attempts, want 2", n)
+	}
+}
+```
+
+Point the client at any S3 compatible server for the requests that pass: a local one in a container is enough.
+
+## Faults
+
+| Fault | The server sees the request | The client gets |
+| --- | --- | --- |
+| `Pass` | yes | the response |
+| `ConnError` | no | an error that wraps `ErrInjected` |
+| `LostReply` | yes | an error that wraps `ErrInjected` |
+| `Status(status, code, message)` | no | that status with an S3 error body |
+| `SlowDown` | no | `503 SlowDown` |
+| `InternalError` | no | `500 InternalError` |
+| `TruncateBody(n)` | yes | the response, whose body fails with `io.ErrUnexpectedEOF` after n bytes |
+| `Delay(d)` | yes, after d | the response |
+
+`fault.After(d)` puts a delay before any fault. The delay ends early when the request is canceled.
+
+## Choosing requests
+
+`FailNext(op, n, fault)` applies a fault to the next n requests of an operation.
+
+For anything else, install a hook. It is called once per HTTP request, which is once per attempt of the SDK:
+
+```go
+faults.SetHook(func(r s3fault.Request) s3fault.Fault {
+	if r.Op == s3fault.UploadPart && r.HTTP.URL.Query().Get("partNumber") == "2" {
+		return s3fault.ConnError
+	}
+	if r.Conditional && strings.HasPrefix(r.Key, "locks/") {
+		return s3fault.LostReply
+	}
+	return s3fault.Pass
+})
+```
+
+A `Request` has the operation named as in the S3 API (`PutObject`, `CompleteMultipartUpload`, `GetBucketVersioning`, ...), the bucket, the key, whether it carries `If-Match` or `If-None-Match`, and the `*http.Request` itself. A request that is not recognized has its HTTP method as the operation.
+
+`Count(op)` tells how many HTTP requests of an operation were seen, sent or not.
+
+## Addressing
+
+Path-style requests (`/bucket/key`) and the virtual-hosted names of AWS (`bucket.s3.region.amazonaws.com`) are recognized as they are. For another server that is addressed in virtual-hosted style, name its host:
+
+```go
+faults := s3fault.New(base, s3fault.WithEndpointHost("storage.example.com"))
+```
+
+## Limitations
+
+- Not every sub-resource of a bucket is known. An unknown one on a GET of a bucket is taken for `ListObjects`.
+- Faults are per request. There is no model of a connection, so a fault cannot hit in the middle of an upload.
+- The tests run against the AWS SDK for Go v2. Other clients should work, as only the REST API is looked at, but are not tested.
+
+## License
+
+MIT
