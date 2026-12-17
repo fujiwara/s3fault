@@ -234,6 +234,35 @@ func TestFaults(t *testing.T) {
 			t.Errorf("err=%v sent=%d, want the deadline of the request and one request", err, sent)
 		}
 	})
+	t.Run("Hang", func(t *testing.T) {
+		for _, tt := range []struct {
+			fault    s3fault.Fault
+			wantSent int
+		}{{s3fault.Hang, 0}, {s3fault.HangReply, 1}} {
+			faults.SetHook(func(s3fault.Request) s3fault.Fault { return tt.fault })
+			sent = 0
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() {
+				_, err := faults.RoundTrip(newRequest(ctx, http.MethodPut))
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				t.Errorf("%s: returned %v before the request was canceled", tt.fault, err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) || sent != tt.wantSent {
+					t.Errorf("%s: err=%v sent=%d, want context.Canceled and %d sent", tt.fault, err, sent, tt.wantSent)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s: did not return after the request was canceled", tt.fault)
+			}
+		}
+	})
 }
 
 func TestFailNextAndCount(t *testing.T) {
@@ -262,7 +291,7 @@ func TestFailNextAndCount(t *testing.T) {
 	if n := faults.Count(s3fault.PutObject); n != 0 {
 		t.Errorf("%d after the reset", n)
 	}
-	for _, f := range []s3fault.Fault{s3fault.Pass, s3fault.ConnError, s3fault.LostReply, s3fault.SlowDown, s3fault.TruncateBody(1), s3fault.Delay(time.Second), s3fault.DelayReply(time.Second)} {
+	for _, f := range []s3fault.Fault{s3fault.Pass, s3fault.ConnError, s3fault.LostReply, s3fault.SlowDown, s3fault.TruncateBody(1), s3fault.Delay(time.Second), s3fault.DelayReply(time.Second), s3fault.Hang, s3fault.HangReply} {
 		if f.String() == "" {
 			t.Errorf("%#v has no description", f)
 		}

@@ -60,8 +60,18 @@ Point the client at any S3 compatible server for the requests that pass: a local
 | `TruncateBody(n)` | yes | the response, whose body fails with `io.ErrUnexpectedEOF` after n bytes |
 | `Delay(d)` | yes, after d | the response |
 | `DelayReply(d)` | yes, at once | the response, d after the server answered |
+| `Hang` | no | nothing until the request is canceled, then the error of its context |
+| `HangReply` | yes | nothing until the request is canceled, then the error of its context |
 
 `fault.After(d)` puts a delay before any fault. The delays end early, with the error of the context, when the request is canceled.
+
+`Hang` shows whether a call ends when its caller goes away:
+
+```go
+faults.FailNext(s3fault.UploadPartCopy, 1, s3fault.Hang)
+ctx, cancel := context.WithCancel(ctx)
+go copyLargeObject(ctx, client) // must return soon after cancel()
+```
 
 `Delay` and `DelayReply` differ in what the server has seen when the caller gives up. With `Delay` the request was never sent. With `DelayReply` the server has done what was asked and the caller reports a timeout, as for a `CompleteMultipartUpload` or a `CopyObject` that succeeded too late:
 

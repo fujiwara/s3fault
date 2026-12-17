@@ -38,6 +38,8 @@ const (
 	kindLostReply
 	kindStatus
 	kindTruncate
+	kindHang
+	kindHangReply
 )
 
 // Fault is what happens to a request. The zero value lets it pass.
@@ -63,6 +65,17 @@ var (
 	// it then, as a connection that breaks before the response arrives
 	// does.
 	LostReply = Fault{kind: kindLostReply}
+
+	// Hang does not send the request and does not return until the
+	// request is canceled. It returns the error of the context then. It
+	// shows whether a call ends when its caller goes away. A request
+	// whose context is never done hangs for ever.
+	Hang = Fault{kind: kindHang}
+
+	// HangReply is Hang after the request was sent and the server has
+	// answered: the server has done what was asked, and the caller never
+	// learns so.
+	HangReply = Fault{kind: kindHangReply}
 
 	// SlowDown answers 503 SlowDown without sending the request, as S3
 	// does when it throttles.
@@ -120,6 +133,10 @@ func (f Fault) String() string {
 		s = fmt.Sprintf("%d %s", f.status, f.code)
 	case kindTruncate:
 		s = fmt.Sprintf("body truncated at %d", f.truncate)
+	case kindHang:
+		s = "hang"
+	case kindHangReply:
+		s = "hang after the reply"
 	default:
 		s = "pass"
 	}
@@ -380,6 +397,10 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	case kindStatus:
 		closeBody(req)
 		return errorResponse(req, fault), nil
+	case kindHang:
+		closeBody(req)
+		<-req.Context().Done()
+		return nil, req.Context().Err()
 	}
 
 	resp, err := t.base.RoundTrip(req)
@@ -396,6 +417,11 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
 		return nil, fmt.Errorf("%w: the reply to %s %s was lost", ErrInjected, r.Op, r.target())
+	case kindHangReply:
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		<-req.Context().Done()
+		return nil, req.Context().Err()
 	case kindTruncate:
 		resp.Body = &truncatedBody{body: resp.Body, left: fault.truncate}
 	}
