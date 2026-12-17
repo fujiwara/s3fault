@@ -163,6 +163,15 @@ type Request struct {
 	// If-None-Match.
 	Conditional bool
 
+	// Attempt says which attempt of a call of the SDK the request is: 1
+	// for the first, 2 for the first retry. It is read from the
+	// Amz-Sdk-Request header that the AWS SDKs send, and is 0 without it.
+	Attempt int
+
+	// InvocationID is the same for all attempts of one call of the SDK.
+	// It is the Amz-Sdk-Invocation-Id header, and is empty without it.
+	InvocationID string
+
 	// HTTP is the request itself. A hook must not read its body or
 	// change it.
 	HTTP *http.Request
@@ -481,12 +490,28 @@ func resourceOp(method string, q map[string][]string, resources map[string]strin
 	return ""
 }
 
+// sdkAttempt reads the attempt from an Amz-Sdk-Request header, such as
+// "ttl=20260101T000000Z; attempt=2; max=3". It is 0 when there is none.
+func sdkAttempt(header string) int {
+	for field := range strings.SplitSeq(header, ";") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(field), "attempt="); ok {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				return n
+			}
+			return 0
+		}
+	}
+	return 0
+}
+
 func (t *Transport) classify(req *http.Request) Request {
 	q := req.URL.Query()
 	r := Request{
-		Op:          req.Method,
-		Conditional: req.Header.Get("If-None-Match") != "" || req.Header.Get("If-Match") != "",
-		HTTP:        req,
+		Op:           req.Method,
+		Conditional:  req.Header.Get("If-None-Match") != "" || req.Header.Get("If-Match") != "",
+		Attempt:      sdkAttempt(req.Header.Get("Amz-Sdk-Request")),
+		InvocationID: req.Header.Get("Amz-Sdk-Invocation-Id"),
+		HTTP:         req,
 	}
 	r.Bucket, r.Key = t.split(req)
 	has := func(name string) bool { _, ok := q[name]; return ok }

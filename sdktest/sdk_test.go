@@ -257,6 +257,10 @@ func TestClassify(t *testing.T) {
 					t.Errorf("%s: no HTTP request", c.op)
 				}
 				got.HTTP = nil
+				if got.Attempt != 1 || got.InvocationID == "" {
+					t.Errorf("%s: attempt %d of invocation %q, want 1 of some", c.op, got.Attempt, got.InvocationID)
+				}
+				got.Attempt, got.InvocationID = 0, ""
 				if got != want {
 					t.Errorf("%s:\n got %+v\nwant %+v", c.op, got, want)
 				}
@@ -285,5 +289,49 @@ func TestAsHTTPClient(t *testing.T) {
 	}
 	if n := faults.Count(s3fault.DeleteObject); n != 2 || sent != 1 {
 		t.Errorf("%d attempts, %d sent, want 2 and 1", n, sent)
+	}
+}
+
+// TestFirstAttemptFails fails the first attempt of every call, which a
+// caller of the SDK should not notice.
+func TestFirstAttemptFails(t *testing.T) {
+	var sent int
+	faults := s3fault.New(answer("", &sent))
+	var seen []s3fault.Request
+	faults.SetHook(func(r s3fault.Request) s3fault.Fault {
+		seen = append(seen, r)
+		if r.Attempt == 1 {
+			return s3fault.ConnError
+		}
+		return s3fault.Pass
+	})
+	client := s3.New(s3.Options{
+		Region:       "ap-northeast-1",
+		Credentials:  aws.AnonymousCredentials{},
+		HTTPClient:   faults,
+		BaseEndpoint: aws.String("http://127.0.0.1:7070"),
+		UsePathStyle: true,
+	})
+	ctx := context.Background()
+	b, k := aws.String("b"), aws.String("k")
+	if _, err := client.PutObject(ctx, &s3.PutObjectInput{Bucket: b, Key: k, Body: strings.NewReader("x")}); err != nil {
+		t.Errorf("PutObject: %v", err)
+	}
+	if _, err := client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: b, Key: k}); err != nil {
+		t.Errorf("DeleteObject: %v", err)
+	}
+	if len(seen) != 4 || sent != 2 {
+		t.Fatalf("%d requests, %d sent, want 4 and 2", len(seen), sent)
+	}
+	for i, r := range seen {
+		if want := i%2 + 1; r.Attempt != want {
+			t.Errorf("request %d (%s): attempt %d, want %d", i, r.Op, r.Attempt, want)
+		}
+	}
+	if seen[0].InvocationID == "" || seen[0].InvocationID != seen[1].InvocationID {
+		t.Errorf("the attempts of PutObject have invocations %q and %q", seen[0].InvocationID, seen[1].InvocationID)
+	}
+	if seen[1].InvocationID == seen[2].InvocationID {
+		t.Errorf("two calls share the invocation %q", seen[1].InvocationID)
 	}
 }

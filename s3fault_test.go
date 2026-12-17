@@ -339,3 +339,37 @@ func TestDo(t *testing.T) {
 		t.Error("no Transport for a nil client")
 	}
 }
+
+func TestAttempt(t *testing.T) {
+	tests := []struct {
+		header, id string
+		want       int
+	}{
+		{header: "attempt=1; max=3", id: "abc", want: 1},
+		{header: "ttl=20260101T000000Z; attempt=2; max=3", id: "abc", want: 2},
+		{header: "attempt=12", want: 12},
+		{header: "max=3"},
+		{header: "attempt=x; max=3"},
+		{header: "attempt=-1"},
+		{},
+	}
+	for _, tt := range tests {
+		faults := s3fault.New(answer("", nil))
+		var got s3fault.Request
+		faults.SetHook(func(r s3fault.Request) s3fault.Fault {
+			got = r
+			return s3fault.ConnError
+		})
+		req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:1/bucket/key", nil)
+		if tt.header != "" {
+			req.Header.Set("Amz-Sdk-Request", tt.header)
+		}
+		if tt.id != "" {
+			req.Header.Set("Amz-Sdk-Invocation-Id", tt.id)
+		}
+		_, _ = faults.RoundTrip(req)
+		if got.Attempt != tt.want || got.InvocationID != tt.id {
+			t.Errorf("%q: attempt %d of %q, want %d of %q", tt.header, got.Attempt, got.InvocationID, tt.want, tt.id)
+		}
+	}
+}
