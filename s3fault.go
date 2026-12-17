@@ -90,6 +90,9 @@ var (
 
 // Status answers with an HTTP status and an S3 error of the given code and
 // message, without sending the request.
+//
+// The status may be 200: S3 can answer CompleteMultipartUpload, CopyObject
+// and UploadPartCopy with 200 OK and an error in the body.
 func Status(status int, code, message string) Fault {
 	return Fault{kind: kindStatus, status: status, code: code, message: message}
 }

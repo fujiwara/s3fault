@@ -66,6 +66,15 @@ Point the client at any S3 compatible server for the requests that pass: a local
 
 `fault.After(d)` puts a delay before any fault. The delays end early, with the error of the context, when the request is canceled.
 
+S3 can answer `CompleteMultipartUpload`, `CopyObject` and `UploadPartCopy` with `200 OK` and an error in the body, when it fails after it has sent the status. `Status` with 200 makes that answer:
+
+```go
+faults.FailNext(s3fault.CompleteMultipartUpload, 1,
+	s3fault.Status(http.StatusOK, "InternalError", "We encountered an internal error. Please try again."))
+```
+
+The AWS SDK for Go v2 reads it as the error `InternalError` and sends the request again. A client that looks at the status only takes it for a success.
+
 `Hang` shows whether a call ends when its caller goes away:
 
 ```go
