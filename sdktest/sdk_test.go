@@ -4,6 +4,7 @@ package sdktest
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 
 	"github.com/fujiwara/s3fault"
 )
@@ -358,5 +360,72 @@ func TestTruncatedUploadIsRetried(t *testing.T) {
 	}
 	if n := faults.Count(s3fault.UploadPart); n != 2 || sent != 2 {
 		t.Errorf("%d attempts, %d sent, want 2 and 2\n%v", n, sent, faults.Requests())
+	}
+}
+
+// TestErrorIn200 answers 200 OK with an error in the body, as S3 can for
+// the operations that take long, and checks that the SDK reads it as an
+// error.
+func TestErrorIn200(t *testing.T) {
+	ctx := context.Background()
+	b, k := aws.String("b"), aws.String("k")
+	calls := []struct {
+		op     string
+		answer string
+		call   func(c *s3.Client) error
+	}{
+		{op: s3fault.CompleteMultipartUpload,
+			answer: `<CompleteMultipartUploadResult><Bucket>b</Bucket><Key>k</Key><ETag>"etag"</ETag></CompleteMultipartUploadResult>`,
+			call: func(c *s3.Client) error {
+				_, err := c.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{Bucket: b, Key: k, UploadId: aws.String("u")})
+				return err
+			}},
+		{op: s3fault.CopyObject,
+			answer: `<CopyObjectResult><ETag>"etag"</ETag></CopyObjectResult>`,
+			call: func(c *s3.Client) error {
+				_, err := c.CopyObject(ctx, &s3.CopyObjectInput{Bucket: b, Key: k, CopySource: aws.String("b/source")})
+				return err
+			}},
+		{op: s3fault.UploadPartCopy,
+			answer: `<CopyPartResult><ETag>"etag"</ETag></CopyPartResult>`,
+			call: func(c *s3.Client) error {
+				_, err := c.UploadPartCopy(ctx, &s3.UploadPartCopyInput{Bucket: b, Key: k, UploadId: aws.String("u"), PartNumber: aws.Int32(1), CopySource: aws.String("b/source")})
+				return err
+			}},
+	}
+	for _, c := range calls {
+		t.Run(c.op, func(t *testing.T) {
+			var sent int
+			faults := s3fault.New(answer(c.answer, &sent))
+			newClient := func(attempts int) *s3.Client {
+				return s3.New(s3.Options{
+					Region:           "ap-northeast-1",
+					Credentials:      aws.AnonymousCredentials{},
+					HTTPClient:       faults,
+					BaseEndpoint:     aws.String("http://127.0.0.1:7070"),
+					UsePathStyle:     true,
+					RetryMaxAttempts: attempts,
+				})
+			}
+			fault := s3fault.Status(http.StatusOK, "InternalError", "We encountered an internal error. Please try again.")
+
+			// Without retries, the caller gets the error of the body.
+			faults.FailNext(c.op, 1, fault)
+			err := c.call(newClient(1))
+			var apiErr smithy.APIError
+			if !errors.As(err, &apiErr) || apiErr.ErrorCode() != "InternalError" {
+				t.Errorf("err=%v, want an API error with the code InternalError", err)
+			}
+
+			// With retries, the SDK sends the request again.
+			faults.ResetCounts()
+			faults.FailNext(c.op, 1, fault)
+			if err := c.call(newClient(3)); err != nil {
+				t.Errorf("err=%v, want the SDK to retry", err)
+			}
+			if n := faults.Count(c.op); n != 2 {
+				t.Errorf("%d attempts, want 2\n%v", n, faults.Requests())
+			}
+		})
 	}
 }
