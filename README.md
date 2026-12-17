@@ -36,6 +36,15 @@ func TestLostReply(t *testing.T) {
 }
 ```
 
+A `Transport` also has the `Do` method that an SDK asks of its HTTP client, and can wrap a client that the program has already:
+
+```go
+s3.NewFromConfig(cfg, func(o *s3.Options) {
+	faults = s3fault.NewWithClient(o.HTTPClient) // or s3fault.New(transport)
+	o.HTTPClient = faults
+})
+```
+
 Point the client at any S3 compatible server for the requests that pass: a local one in a container is enough.
 
 ## Faults
