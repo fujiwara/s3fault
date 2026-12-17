@@ -1,5 +1,10 @@
 # Changelog
 
+## [v0.0.3](https://github.com/fujiwara/s3fault/compare/v0.0.2...v0.0.3) - 2026-12-17
+
+- Add the s3fault command: a proxy with delays and faults at a rate by @fujiwara in https://github.com/fujiwara/s3fault/pull/24
+- Release binaries of the s3fault command by @fujiwara in https://github.com/fujiwara/s3fault/pull/26
+
 ## [v0.0.2](https://github.com/fujiwara/s3fault/compare/v0.0.1...v0.0.2) - 2026-12-17
 
 - Keep the AWS SDK out of the main module's go.mod by @fujiwara in https://github.com/fujiwara/s3fault/pull/13
