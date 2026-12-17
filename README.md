@@ -58,6 +58,7 @@ Point the client at any S3 compatible server for the requests that pass: a local
 | `SlowDown` | no | `503 SlowDown` |
 | `InternalError` | no | `500 InternalError` |
 | `TruncateBody(n)` | yes | the response, whose body fails with `io.ErrUnexpectedEOF` after n bytes |
+| `TruncateRequestBody(n)` | at most n bytes of its body | an error that wraps `ErrInjected` |
 | `Delay(d)` | yes, after d | the response |
 | `DelayReply(d)` | yes, at once | the response, d after the server answered |
 | `Hang` | no | nothing until the request is canceled, then the error of its context |
@@ -148,7 +149,7 @@ faults := s3fault.New(base, s3fault.WithEndpointHost("storage.example.com"))
 ## Limitations
 
 - Not every sub-resource of a bucket is known. An unknown one on a GET of a bucket is taken for `ListObjects`.
-- Faults are per request. There is no model of a connection, so a fault cannot hit in the middle of an upload.
+- Faults are per request. There is no model of a connection: `TruncateRequestBody` breaks an upload in the middle and `TruncateBody` a download, but a fault cannot hit, say, all the requests on one connection.
 - The tests run against the AWS SDK for Go v2. Other clients should work, as only the REST API is looked at, but are not tested. Those tests are in a module of their own (`sdktest`), so s3fault does not add the SDK, or any version of it, to the requirements of your module.
 
 ## License

@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -291,7 +292,7 @@ func TestFailNextAndCount(t *testing.T) {
 	if n := faults.Count(s3fault.PutObject); n != 0 {
 		t.Errorf("%d after the reset", n)
 	}
-	for _, f := range []s3fault.Fault{s3fault.Pass, s3fault.ConnError, s3fault.LostReply, s3fault.SlowDown, s3fault.TruncateBody(1), s3fault.Delay(time.Second), s3fault.DelayReply(time.Second), s3fault.Hang, s3fault.HangReply} {
+	for _, f := range []s3fault.Fault{s3fault.Pass, s3fault.ConnError, s3fault.LostReply, s3fault.SlowDown, s3fault.TruncateBody(1), s3fault.Delay(time.Second), s3fault.DelayReply(time.Second), s3fault.Hang, s3fault.HangReply, s3fault.TruncateRequestBody(1)} {
 		if f.String() == "" {
 			t.Errorf("%#v has no description", f)
 		}
@@ -482,5 +483,108 @@ func TestRequests(t *testing.T) {
 	do(none, http.MethodGet, "/bucket/a")
 	if n := len(none.Requests()); n != 0 || none.Count(s3fault.GetObject) != 1 {
 		t.Errorf("with a limit of 0: %d records and %d counted, want 0 and 1", n, none.Count(s3fault.GetObject))
+	}
+}
+
+func TestTruncateRequestBody(t *testing.T) {
+	const body = "0123456789"
+	var got string
+	var sent int
+	base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		// A base that does not mind a broken body, to see what it was given.
+		if req.Body != nil {
+			b, _ := io.ReadAll(req.Body)
+			got = string(b)
+		}
+		return answer("", &sent)(req)
+	})
+	faults := s3fault.New(base)
+	put := func(f s3fault.Fault, body io.Reader) (*http.Request, error) {
+		got, sent = "", 0
+		faults.SetHook(func(s3fault.Request) s3fault.Fault { return f })
+		req, err := http.NewRequest(http.MethodPut, "http://127.0.0.1:1/bucket/key", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := faults.RoundTrip(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+		return req, err
+	}
+
+	original := io.NopCloser(strings.NewReader(body))
+	req, err := put(s3fault.TruncateRequestBody(4), original)
+	if !errors.Is(err, s3fault.ErrInjected) || sent != 1 || got != body[:4] {
+		t.Errorf("err=%v sent=%d body=%q, want an injected error, one request and %q", err, sent, got, body[:4])
+	}
+	if req.Body != original {
+		t.Error("the request of the caller was changed")
+	}
+	// A body that is not longer than the cut is whole.
+	for _, n := range []int64{int64(len(body)), 100} {
+		if _, err := put(s3fault.TruncateRequestBody(n), strings.NewReader(body)); err != nil || got != body {
+			t.Errorf("cut at %d: err=%v body=%q, want the whole body", n, err, got)
+		}
+	}
+	if _, err := put(s3fault.TruncateRequestBody(0), strings.NewReader(body)); !errors.Is(err, s3fault.ErrInjected) || got != "" {
+		t.Errorf("cut at 0: err=%v body=%q, want an injected error and no body", err, got)
+	}
+	// Without a body there is nothing to cut.
+	if _, err := put(s3fault.TruncateRequestBody(0), nil); err != nil || sent != 1 {
+		t.Errorf("no body: err=%v sent=%d", err, sent)
+	}
+	if _, err := put(s3fault.TruncateRequestBody(0), http.NoBody); err != nil || sent != 1 {
+		t.Errorf("http.NoBody: err=%v sent=%d", err, sent)
+	}
+}
+
+// TestTruncateRequestBodyOnTheWire checks what a server sees of a request
+// that is cut, with a real transport.
+func TestTruncateRequestBodyOnTheWire(t *testing.T) {
+	const size, cut = 1 << 20, 1 << 19
+	type seen struct {
+		n   int64
+		err error
+	}
+	requests := make(chan seen, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, err := io.Copy(io.Discard, r.Body)
+		requests <- seen{n, err}
+	}))
+	defer server.Close()
+
+	faults := s3fault.New(server.Client().Transport)
+	faults.FailNext(s3fault.UploadPart, 1, s3fault.TruncateRequestBody(cut))
+	client := &http.Client{Transport: faults}
+	put := func() error {
+		req, err := http.NewRequest(http.MethodPut, server.URL+"/bucket/key?partNumber=1&uploadId=u", strings.NewReader(strings.Repeat("x", size)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+		return err
+	}
+
+	if err := put(); !errors.Is(err, s3fault.ErrInjected) {
+		t.Errorf("err=%v, want an injected error", err)
+	}
+	select {
+	case s := <-requests:
+		if s.err == nil || s.n > cut {
+			t.Errorf("the server read %d bytes, err=%v, want at most %d and an error", s.n, s.err, cut)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server did not see the request")
+	}
+	// The next one is whole.
+	if err := put(); err != nil {
+		t.Errorf("second request: %v", err)
+	}
+	if s := <-requests; s.err != nil || s.n != size {
+		t.Errorf("the server read %d bytes, err=%v, want %d", s.n, s.err, size)
 	}
 }

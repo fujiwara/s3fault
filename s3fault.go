@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -40,6 +41,7 @@ const (
 	kindTruncate
 	kindHang
 	kindHangReply
+	kindTruncateRequest
 )
 
 // Fault is what happens to a request. The zero value lets it pass.
@@ -114,6 +116,14 @@ func TruncateBody(n int64) Fault {
 	return Fault{kind: kindTruncate, truncate: n}
 }
 
+// TruncateRequestBody sends the request with its body cut after n bytes, as
+// a connection that breaks in the middle of an upload does, and fails it
+// with an error that wraps ErrInjected. The server sees at most a request
+// that is not whole. A request whose body has no more than n bytes passes.
+func TruncateRequestBody(n int64) Fault {
+	return Fault{kind: kindTruncateRequest, truncate: n}
+}
+
 // After returns the fault preceded by a wait of d. The wait ends early, with
 // the error of the context, when the request is canceled.
 func (f Fault) After(d time.Duration) Fault {
@@ -133,6 +143,8 @@ func (f Fault) String() string {
 		s = fmt.Sprintf("%d %s", f.status, f.code)
 	case kindTruncate:
 		s = fmt.Sprintf("body truncated at %d", f.truncate)
+	case kindTruncateRequest:
+		s = fmt.Sprintf("request body truncated at %d", f.truncate)
 	case kindHang:
 		s = "hang"
 	case kindHangReply:
@@ -209,8 +221,8 @@ type Request struct {
 	HTTP *http.Request
 }
 
-// ErrInjected is the error of the requests that ConnError and LostReply
-// fail.
+// ErrInjected is the error of the requests that ConnError, LostReply and
+// TruncateRequestBody fail.
 var ErrInjected = errors.New("s3fault: injected connection failure")
 
 // Transport is an http.RoundTripper that fails requests as its hook says.
@@ -403,7 +415,33 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, req.Context().Err()
 	}
 
+	var cut *cutState
+	if fault.kind == kindTruncateRequest && req.Body != nil && req.Body != http.NoBody {
+		cut = &cutState{
+			limit: fault.truncate,
+			err:   fmt.Errorf("%w: the body of %s %s was cut after %d bytes", ErrInjected, r.Op, r.target(), fault.truncate),
+		}
+		// A RoundTripper must not change the request it is given.
+		req = req.Clone(req.Context())
+		req.Body = cut.wrap(req.Body)
+		if getBody := req.GetBody; getBody != nil {
+			req.GetBody = func() (io.ReadCloser, error) {
+				body, err := getBody()
+				if err != nil {
+					return nil, err
+				}
+				return cut.wrap(body), nil
+			}
+		}
+	}
 	resp, err := t.base.RoundTrip(req)
+	if cut != nil && cut.done.Load() {
+		// Whatever the base made of the broken body, the request failed.
+		if err == nil {
+			resp.Body.Close()
+		}
+		return nil, cut.err
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -525,6 +563,56 @@ func (b *truncatedBody) Read(p []byte) (int, error) {
 }
 
 func (b *truncatedBody) Close() error { return b.body.Close() }
+
+// cutState is shared by the bodies of one request that is cut: the transport
+// may ask for the body again to send the request on another connection.
+type cutState struct {
+	limit int64
+	err   error
+	done  atomic.Bool // the body was cut
+}
+
+func (c *cutState) wrap(body io.ReadCloser) io.ReadCloser {
+	return &cutBody{body: body, left: c.limit, state: c}
+}
+
+// cutBody fails a request body after some bytes, unless it ends there.
+type cutBody struct {
+	body  io.ReadCloser
+	left  int64
+	state *cutState
+}
+
+func (b *cutBody) Read(p []byte) (int, error) {
+	if b.state.done.Load() {
+		return 0, b.state.err
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if b.left <= 0 {
+		// A body that ends here is whole: nothing is cut.
+		var one [1]byte
+		for {
+			n, err := b.body.Read(one[:])
+			if n > 0 {
+				b.state.done.Store(true)
+				return 0, b.state.err
+			}
+			if err != nil {
+				return 0, err
+			}
+		}
+	}
+	if int64(len(p)) > b.left {
+		p = p[:b.left]
+	}
+	n, err := b.body.Read(p)
+	b.left -= int64(n)
+	return n, err
+}
+
+func (b *cutBody) Close() error { return b.body.Close() }
 
 // awsVirtualHost matches the virtual-hosted names of AWS:
 // bucket.s3.region.amazonaws.com and its variants.

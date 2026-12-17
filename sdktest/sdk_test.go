@@ -335,3 +335,28 @@ func TestFirstAttemptFails(t *testing.T) {
 		t.Errorf("two calls share the invocation %q", seen[1].InvocationID)
 	}
 }
+
+// TestTruncatedUploadIsRetried cuts the body of an UploadPart, which the
+// SDK takes for a connection that broke.
+func TestTruncatedUploadIsRetried(t *testing.T) {
+	var sent int
+	faults := s3fault.New(answer("", &sent))
+	client := s3.New(s3.Options{
+		Region:       "ap-northeast-1",
+		Credentials:  aws.AnonymousCredentials{},
+		HTTPClient:   faults,
+		BaseEndpoint: aws.String("http://127.0.0.1:7070"),
+		UsePathStyle: true,
+	})
+	faults.FailNext(s3fault.UploadPart, 1, s3fault.TruncateRequestBody(3))
+	_, err := client.UploadPart(context.Background(), &s3.UploadPartInput{
+		Bucket: aws.String("b"), Key: aws.String("k"), UploadId: aws.String("u"), PartNumber: aws.Int32(1),
+		Body: strings.NewReader("0123456789"),
+	})
+	if err != nil {
+		t.Errorf("UploadPart: %v, want the SDK to retry\n%v", err, faults.Requests())
+	}
+	if n := faults.Count(s3fault.UploadPart); n != 2 || sent != 2 {
+		t.Errorf("%d attempts, %d sent, want 2 and 2\n%v", n, sent, faults.Requests())
+	}
+}
